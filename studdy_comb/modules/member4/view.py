@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any, Callable
+
+import streamlit as st
+
+from modules.member4 import (
+    LLMQuizClient,
+    aggregate_history_focus_areas,
+    generate_validated_quiz,
+    grade_quiz,
+    load_attempts_with_fallback,
+    save_attempt_with_fallback,
+)
+from modules.member4.retriever import Member2VectorReader
+from modules.member4.validator import QuizQuestion, simulate_malformed_output
+
+
+def _render_question_body(question: QuizQuestion, session_key: str, disabled: bool = False) -> None:
+    st.caption(f"Q{question.id} · Topic: **{question.topic}** · Type: `{question.type}`")
+    st.markdown(f"### {question.question}")
+
+    if question.source_chunk_ids:
+        st.caption(f"Grounded chunks: {', '.join(question.source_chunk_ids)}")
+
+    draft_answers: dict[int, str] = st.session_state.get(f"{session_key}_answers", {})
+    idx = int(st.session_state.get(f"{session_key}_idx", 0))
+    current_val = draft_answers.get(idx)
+
+    options = ["True", "False"] if question.type == "true_false" else question.options
+    default_index = options.index(current_val) if current_val in options else None
+
+    picked = st.radio(
+        "Select your answer",
+        options=options,
+        index=default_index,
+        key=f"{session_key}_radio_{idx}",
+        disabled=disabled,
+    )
+    if picked is not None:
+        draft_answers[idx] = picked
+        st.session_state[f"{session_key}_answers"] = draft_answers
+
+
+def _render_runner_controls(questions: list[QuizQuestion], session_key: str, on_submit: Callable[[], None]) -> None:
+    idx = int(st.session_state.get(f"{session_key}_idx", 0))
+    total = len(questions)
+
+    col_prev, col_next, col_submit = st.columns([1, 1, 1.4])
+    with col_prev:
+        if st.button("Previous", key=f"{session_key}_prev", disabled=idx <= 0, use_container_width=True):
+            st.session_state[f"{session_key}_idx"] = idx - 1
+            st.rerun()
+    with col_next:
+        if st.button("Next", key=f"{session_key}_next", disabled=idx >= total - 1, use_container_width=True):
+            st.session_state[f"{session_key}_idx"] = idx + 1
+            st.rerun()
+    with col_submit:
+        if st.button("Submit Quiz", type="primary", key=f"{session_key}_submit", use_container_width=True):
+            on_submit()
+
+
+def _render_attempt_result(attempt: dict[str, Any]) -> None:
+    score = attempt["score"]
+    total = attempt["total"]
+    pct = attempt.get("accuracy_pct", 0.0)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Score", f"{score} / {total}")
+    c2.metric("Accuracy", f"{pct}%")
+    c3.metric("Mode", "Subject-wise" if attempt.get("mode") == "subject" else "Random")
+    c4.metric("Time Taken", f"{attempt.get('elapsed_sec', 0)}s")
+
+    st.subheader("Score by Topic")
+    t_scores = attempt.get("topic_scores", {})
+    t_totals = attempt.get("topic_totals", {})
+    if sum(t_scores.values()) != score:
+        st.warning("Topic score reconciliation mismatch detected; verify grading invariants.")
+
+    rows = [
+        {
+            "Topic": topic,
+            "Score": f"{t_scores.get(topic, 0)} / {t_totals.get(topic, 0)}",
+            "Accuracy %": round((t_scores.get(topic, 0) / max(1, t_totals.get(topic, 1))) * 100, 1),
+        }
+        for topic in sorted(t_totals.keys())
+    ]
+    if rows:
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+
+    st.subheader("Areas to Focus On")
+    focus_areas = attempt.get("areas_to_focus", [])
+    if not focus_areas:
+        st.success("All topics are at or above 70% accuracy for this attempt.")
+    else:
+        for area in focus_areas:
+            st.warning(f"**{area['topic']}** ({area['accuracy']}% — {area['score']}/{area['total']}): {area['recommendation']}")
+
+    st.subheader("Question-by-Question Review")
+    for item in attempt.get("per_question", []):
+        badge = "Correct" if item["is_correct"] else ("Timed Out" if item.get("timed_out") else "Incorrect")
+        with st.expander(f"Q{item['question_id']} [{badge}] — {item['topic']}: {item['question']}"):
+            st.write(f"**Your answer:** {item['user_answer']}")
+            st.write(f"**Correct answer:** {item['correct_answer']}")
+            st.write(f"**Explanation:** {item['explanation']}")
+
+
+def render_quiz_module(
+    *,
+    user_id: str,
+    available_subjects: list[str] | None = None,
+    vector_reader: Member2VectorReader | None = None,
+    llm_client: LLMQuizClient | None = None,
+    save_attempt_cb: Callable[[dict[str, Any]], None] | None = None,
+    load_attempts_cb: Callable[[str], list[dict[str, Any]]] | None = None,
+) -> None:
+    st.header("Quiz Setup, Timed Runner & Results")
+    subjects = available_subjects or ["Computer Networks", "DBMS", "Operating Systems"]
+
+    tab_quiz, tab_results = st.tabs(["Quiz & Runner", "Results & History"])
+
+    with tab_quiz:
+        mode_label = st.radio(
+            "Choose Quiz Mode",
+            options=["Subject-wise Quiz", "Random Quiz"],
+            horizontal=True,
+            key="m4_quiz_mode_radio",
+        )
+        mode = "subject" if mode_label == "Subject-wise Quiz" else "random"
+
+        col_a, col_b = st.columns(2)
+        with col_a:
+            selected_subject = subjects[0]
+            if mode == "subject":
+                selected_subject = st.selectbox("Select Subject / Note", options=subjects, key="m4_subject")
+            else:
+                st.info("Random mode retrieves across all verified subjects/notes.")
+        with col_b:
+            topic_filter = st.text_input("Optional Topic Filter", placeholder="e.g., TCP vs UDP, Deadlocks", key="m4_topic")
+
+        if mode == "random":
+            c1, c2, c3, c4 = st.columns(4)
+            question_count = c1.slider("Questions", min_value=5, max_value=10, value=5, key="m4_rand_count")
+            difficulty = c2.selectbox("Difficulty", options=["easy", "medium", "hard"], index=1, key="m4_rand_diff")
+            question_type = c3.selectbox("Type", options=["mcq", "true_false"], index=0, key="m4_rand_type")
+            time_limit_sec = c4.number_input("Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_rand_timer")
+        else:
+            c1, c2, c3, c4 = st.columns(4)
+            question_count = c1.selectbox("Questions", options=[5, 6, 7, 8, 9, 10], index=0, key="m4_sub_count")
+            difficulty = c2.selectbox("Difficulty", options=["easy", "medium", "hard"], index=1, key="m4_sub_diff")
+            question_type = c3.selectbox("Type", options=["mcq", "true_false"], index=0, key="m4_sub_type")
+            time_limit_sec = c4.number_input("Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_sub_timer")
+
+        with st.expander("Developer / Demo Controls"):
+            sim_bad = st.checkbox("Simulate malformed LLM output (demo only)", value=False, key="m4_sim_bad")
+            sim_mode = st.selectbox(
+                "Simulated failure mode",
+                options=["bad_json", "wrong_count", "bad_answer"],
+                disabled=not sim_bad,
+                key="m4_sim_mode",
+            )
+
+        if st.button("Start Quiz", type="primary", key="m4_start_btn"):
+            bad_payload = simulate_malformed_output(sim_mode) if sim_bad else None
+            outcome = generate_validated_quiz(
+                llm_client=llm_client,
+                vector_reader=vector_reader,
+                user_id=user_id,
+                mode=mode,
+                count=int(question_count),
+                difficulty=str(difficulty),
+                question_type=str(question_type),
+                subject=selected_subject if mode == "subject" else None,
+                topic_filter=topic_filter.strip() or None,
+                simulated_bad_output=bad_payload,
+            )
+            if not outcome.ok or not outcome.questions:
+                st.error(f"[{outcome.error_code or 'error'}] {outcome.message}")
+                if outcome.validation_errors:
+                    st.caption("Validation details: " + " | ".join(outcome.validation_errors))
+            else:
+                session_id = f"quiz_{uuid.uuid4().hex[:10]}"
+                st.session_state["m4_active_quiz"] = {
+                    "session_id": session_id,
+                    "mode": mode,
+                    "subject": selected_subject if mode == "subject" else None,
+                    "difficulty": difficulty,
+                    "question_type": question_type,
+                    "index_id": outcome.index_id,
+                    "questions": outcome.questions,
+                    "started_at": time.monotonic(),
+                    "duration_sec": int(time_limit_sec),
+                    "submitted": False,
+                    "popup_open": True,
+                }
+                st.session_state[f"{session_id}_idx"] = 0
+                st.session_state[f"{session_id}_answers"] = {}
+                st.session_state[f"{session_id}_timed_out"] = []
+                if outcome.repaired_once:
+                    st.info("Recovered via one-shot schema repair before starting.")
+                st.rerun()
+
+        active = st.session_state.get("m4_active_quiz")
+        if active and not active.get("submitted"):
+            session_id = active["session_id"]
+            questions: list[QuizQuestion] = active["questions"]
+            elapsed = int(time.monotonic() - active["started_at"])
+            remaining = max(0, int(active["duration_sec"]) - elapsed)
+
+            st.divider()
+            st.subheader(f"Active Quiz ({session_id}) — Time Remaining: {remaining}s")
+            if remaining == 0:
+                timed_out_list = list(dict.fromkeys(st.session_state.get(f"{session_id}_timed_out", [])))
+                idx = int(st.session_state.get(f"{session_key}_idx", 0)) if "session_key" in locals() else int(st.session_state.get(f"{session_id}_idx", 0))
+                if idx not in timed_out_list:
+                    timed_out_list.append(idx)
+                st.session_state[f"{session_id}_timed_out"] = timed_out_list
+                st.warning("Timer expired. You can still submit your recorded answers below.")
+
+            def _finalize_submission() -> None:
+                answers = st.session_state.get(f"{session_id}_answers", {})
+                timed_out_set = set(st.session_state.get(f"{session_id}_timed_out", []))
+                graded = grade_quiz(
+                    user_id=user_id,
+                    quiz_session_id=session_id,
+                    mode=active["mode"],
+                    difficulty=active["difficulty"],
+                    question_type=active["question_type"],
+                    questions=questions,
+                    user_answers=answers,
+                    timed_out_indices=timed_out_set,
+                    elapsed_sec=elapsed,
+                    index_id=active.get("index_id"),
+                    subject=active.get("subject"),
+                )
+                saved, status_msg = save_attempt_with_fallback(graded, save_callback=save_attempt_cb)
+                active["submitted"] = True
+                active["popup_open"] = False
+                st.session_state["m4_active_quiz"] = active
+                st.session_state["m4_last_result"] = graded
+                st.session_state["m4_last_save_status"] = (saved, status_msg)
+                st.rerun()
+
+            use_dialog = hasattr(st, "dialog") and bool(active.get("popup_open", True))
+            if use_dialog:
+                @st.dialog(f"Question {int(st.session_state.get(f'{session_id}_idx', 0)) + 1} of {len(questions)}")
+                def _question_popup() -> None:
+                    q_idx = int(st.session_state.get(f"{session_id}_idx", 0))
+                    _render_question_body(questions[q_idx], session_id, disabled=False)
+                    _render_runner_controls(questions, session_id, _finalize_submission)
+
+                _question_popup()
+                if st.button("Re-open Question Pop-Up", key=f"{session_id}_reopen"):
+                    active["popup_open"] = True
+                    st.session_state["m4_active_quiz"] = active
+                    st.rerun()
+            else:
+                q_idx = int(st.session_state.get(f"{session_id}_idx", 0))
+                with st.container(border=True):
+                    _render_question_body(questions[q_idx], session_id, disabled=False)
+                    _render_runner_controls(questions, session_id, _finalize_submission)
+
+        last_result = st.session_state.get("m4_last_result")
+        if last_result:
+            st.divider()
+            saved, status_msg = st.session_state.get("m4_last_save_status", (True, ""))
+            if saved:
+                st.caption(status_msg)
+            else:
+                st.warning(status_msg)
+            _render_attempt_result(last_result)
+
+    with tab_results:
+        history = load_attempts_with_fallback(user_id=user_id, load_callback=load_attempts_cb)
+        if not history:
+            st.info("No saved quiz attempts yet for this profile. Complete a quiz to build your history.")
+            return
+
+        st.subheader("Overall Areas to Focus On (Across History)")
+        overall_focus = aggregate_history_focus_areas(history)
+        if not overall_focus:
+            st.success("No weak topics below 75% weighted accuracy across your saved attempts.")
+        else:
+            for item in overall_focus:
+                st.warning(
+                    f"**{item['topic']}** — Weighted accuracy: {item['weighted_accuracy']}% "
+                    f"(Raw: {item['raw_score']}) · {item['recommendation']}"
+                )
+
+        st.subheader("Attempt History")
+        summary_rows = [
+            {
+                "Attempt ID": r.get("attempt_id"),
+                "Date (UTC)": str(r.get("submitted_at", ""))[:19],
+                "Mode": r.get("mode"),
+                "Subject": r.get("subject"),
+                "Score": f"{r.get('score', 0)}/{r.get('total', 0)}",
+                "Accuracy %": r.get("accuracy_pct", 0.0),
+            }
+            for r in reversed(history)
+        ]
+        st.dataframe(summary_rows, use_container_width=True, hide_index=True)
+
+        options_map = {f"{r.get('attempt_id')} ({r.get('score')}/{r.get('total')})": r for r in reversed(history)}
+        picked_label = st.selectbox("Inspect Past Attempt", options=list(options_map.keys()), key="m4_history_pick")
+        if picked_label:
+            _render_attempt_result(options_map[picked_label])
