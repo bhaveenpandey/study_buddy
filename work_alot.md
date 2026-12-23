@@ -18,6 +18,58 @@ Tech Stack for Member 2UI & File Intake: Streamlit (st.file_uploader, st.text_ar
 
 
 umesh--
+Tech Stack for Member 3
+UI & Interaction: Streamlit (st.selectbox / active note binding, expandable summary sections, interactive flip-card components using st.session_state or lightweight HTML/CSS card state, "Regenerate" action).
+
+LLM & Structured Output: Direct SDK call (e.g., google-genai or OpenAI-compatible SDK with timeout & retry) using Structured Outputs / JSON Schema (pydantic BaseModel validation) so every response is strictly typed before rendering.
+
+Caching & Persistence: Content-hash cache (SHA-256 of note_id + note_content + prompt_version) stored in SQLite/JSON alongside Member 1/2's persistence layer so switching tabs or refreshing does not re-burn API quota.
+
+Grounding Checks: Deterministic Python checks (non-empty summary, len(flashcards) >= 8, optional substring/token overlap check against the note text to flag weak grounding).
+
+Do You Need Sentence Transformers, LangChain, LangGraph, or ReAct Here?
+Sentence Transformers: No for the core build. The sample notes (notes_computer_networks.md, notes_dbms.md, notes_operating_systems.md) easily fit inside a single prompt context; embeddings only add model-download latency and extra Q&A surface area.
+
+LangChain: No. A direct SDK call + Pydantic schema validation is cleaner, faster to debug during the 12:15 change request, and much easier to explain with AI chat closed.
+
+LangGraph: No. Summary + flashcards is a single-pass generation (plus one bounded repair retry if validation fails), not a multi-actor graph.
+
+ReAct: No. Tool-calling loops aren't needed to summarize and generate flashcards from an already-selected note.
+
+Exact Scope & Integration Contract for Member 3
+Deliverables: AI summary, key concepts list, interactive flip flashcards (≥ 8 grounded in the selected note), regenerate/cache indicator, and graceful error/fallback banner.
+
+Shared contract to expose: get_or_generate_study_pack(note, force_refresh=False) returning {summary, key_concepts, flashcards[], source_hash, generated_at, cache_hit}.
+
+Edge Cases Member 3 Must Tackle
+LLM & Schema Failure Edge Cases
+
+Malformed JSON, markdown-fenced garbage, or missing keys (front/back/topic) → validate with Pydantic, trigger at most one bounded retry/repair prompt, then show a clear non-crashing error banner.
+
+Fewer than 8 flashcards returned → explicitly warn/block "Done" state or top up via a scoped retry rather than silently rendering 2 cards.
+
+API timeout, HTTP 429 rate limit, or missing/invalid API key → surface a readable message and keep any previously cached study pack visible.
+
+Grounding & Content Edge Cases
+
+Note edited or deleted in Notes Library after a study pack was cached → invalidate via content hash (SHA-256) so stale summaries don't linger.
+
+Very short, empty, or noisy notes (e.g., 1–2 sentences) → return a low-confidence notice instead of hallucinating textbook filler.
+
+Duplicate or near-identical flashcards → deduplicate normalized front prompts before display.
+
+UI & State Edge Cases
+
+Flip-card state colliding across notes → key card flip toggles by (note_id, card_index) in st.session_state.
+
+Long code blocks, math/symbols, or Markdown tables inside flashcards → escape/sanitize HTML properly so layout doesn't break.
+
+Rapid "Regenerate" clicks → lock the button during in-flight requests to prevent duplicate API spend.
+
+
+
+
+bhaveen ---
 
 
 
