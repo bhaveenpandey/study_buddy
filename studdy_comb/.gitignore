@@ -1,4 +1,3 @@
-cat <<'EOF' > .gitignore
 .venv/
 __pycache__/
 *.pyc
@@ -7,4 +6,5 @@ __pycache__/
 data/runtime/
 *.db
 *.sqlite3
-EOF
+.pytest_cache/
+/data/knowledge_base.json

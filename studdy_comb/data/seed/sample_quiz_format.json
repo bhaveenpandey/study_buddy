@@ -1,0 +1,70 @@
+{
+  "questions": [
+    {
+      "id": 1,
+      "type": "mcq",
+      "topic": "TCP vs UDP",
+      "question": "Which protocol guarantees in-order delivery?",
+      "options": [
+        "UDP",
+        "TCP",
+        "DNS",
+        "IP"
+      ],
+      "answer": "TCP",
+      "explanation": "TCP uses sequence numbers, acknowledgements and retransmission."
+    },
+    {
+      "id": 2,
+      "type": "true_false",
+      "topic": "Ports and DNS",
+      "question": "HTTPS uses port 443 by default.",
+      "options": [
+        "True",
+        "False"
+      ],
+      "answer": "True",
+      "explanation": "80 is HTTP and 443 is HTTPS."
+    },
+    {
+      "id": 3,
+      "type": "mcq",
+      "topic": "IP addressing",
+      "question": "How many bits are in an IPv6 address?",
+      "options": [
+        "16",
+        "32",
+        "64",
+        "128"
+      ],
+      "answer": "128",
+      "explanation": "IPv6 uses 128 bits. IPv4 uses 32 bits."
+    },
+    {
+      "id": 4,
+      "type": "true_false",
+      "topic": "Layered models",
+      "question": "The OSI model has four layers.",
+      "options": [
+        "True",
+        "False"
+      ],
+      "answer": "False",
+      "explanation": "OSI has seven layers. The TCP/IP model has four."
+    },
+    {
+      "id": 5,
+      "type": "mcq",
+      "topic": "Ports and DNS",
+      "question": "Which port is used by DNS?",
+      "options": [
+        "22",
+        "25",
+        "53",
+        "80"
+      ],
+      "answer": "53",
+      "explanation": "DNS uses port 53 to resolve names into IP addresses."
+    }
+  ]
+}
