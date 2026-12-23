@@ -1,16 +1,12 @@
 """Shared StudyBuddy Streamlit entry point."""
 
-import os
-from pathlib import Path
-
 import streamlit as st
-from dotenv import load_dotenv
 
+from modules.member1.login import show_login
 from modules.member1.view import show_dashboard_page, show_profile_page
 
 
 st.set_page_config(page_title="StudyBuddy", page_icon="📚", layout="wide")
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 st.markdown("""
 <style>
@@ -33,6 +29,13 @@ div[data-testid="stMetric"] [data-testid="stMetricValue"] { color: #18243a !impo
 if "page" not in st.session_state:
     st.session_state.page = "Dashboard"
 
+if "student" not in st.session_state:
+    st.session_state.student = None
+
+if st.session_state.student is None:
+    show_login()
+    st.stop()
+
 with st.sidebar:
     st.title("📚 StudyBuddy")
     st.caption("Revision & Quiz Coach")
@@ -42,10 +45,16 @@ with st.sidebar:
                      type="primary" if st.session_state.page == page else "secondary"):
             st.session_state.page = page
             st.rerun()
+    st.divider()
+    if st.button("Logout", use_container_width=True):
+        st.session_state.student = None
+        st.session_state.page = "Dashboard"
+        st.session_state.pop("student_name", None)
+        st.rerun()
 
 if st.session_state.page == "Dashboard":
     # Replace these empty inputs with agreed repository queries once the schema exists.
-    show_dashboard_page(notes=None, attempts=None, database_configured=bool(os.getenv("DATABASE_URL")))
+    show_dashboard_page(notes=None, attempts=None, database_configured=True)
 elif st.session_state.page == "Profile":
     show_profile_page()
 else:

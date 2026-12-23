@@ -9,12 +9,13 @@ from modules.member1.dashboard import sorted_attempts, summarize
 
 def show_profile_page():
     st.title("Student profile")
-    st.caption("Optional demo name only. This is not authentication and may reset on refresh.")
-    st.text_input("Your name", key="student_name", placeholder="e.g. Shubham")
+    student = st.session_state.student
+    st.write(student.get("name") or "Name not set")
+    st.write(student["email"])
 
 
 def show_dashboard_page(notes=None, attempts=None, database_configured=False):
-    name = st.session_state.get("student_name", "").strip()
+    name = (st.session_state.get("student") or {}).get("name") or ""
     greeting = f"Welcome back, {escape(name)}!" if name else "Welcome to your dashboard!"
     st.markdown(f"<div class='hero'><h1>{greeting}</h1><p>Keep your revision moving, one step at a time.</p></div>", unsafe_allow_html=True)
 
