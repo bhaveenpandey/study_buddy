@@ -11,6 +11,8 @@ from core import db, llm_client as client
 from modules.member3 import generator as g
 from modules.member3.retriever import KnowledgeBaseError, load_notes
 
+STUDY_APP = Path(__file__).parent / "study_app.py"
+
 note = g.Note(note_id="62cb5e68cbc946cfae39ba9cddd130b1", subject="Computer Networks",
               title="Transport Layer and IP Basics", date="2026-12-23",
               source="sample", filename="notes_computer_networks.md",
@@ -115,7 +117,7 @@ def test_provider(monkeypatch):
 
 
 def test_view(fake, export):
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py"), default_timeout=15).run()
+    app = AppTest.from_file(str(STUDY_APP), default_timeout=15).run()
     app.button[0].click().run()
     assert not app.exception and app.get("progress")[0].proto.text == "Card 1 of 8"
     assert "TCP transport" not in [item.value for item in app.text]
@@ -182,7 +184,7 @@ def test_bad_export(export, raw):
         export.write_text(raw)
     with pytest.raises(KnowledgeBaseError):
         load_notes()
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py")).run()
+    app = AppTest.from_file(str(STUDY_APP)).run()
     assert app.error and not app.exception and not app.button
 
 
@@ -194,7 +196,7 @@ def test_nested_selection(fake, export):
                "DBMS": {note.date: {"Keys": records}}}
     export.write_text(json.dumps(library))
     assert [n.note_id for n in load_notes()] == [note.note_id, "db1", "db2"]
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py")).run()
+    app = AppTest.from_file(str(STUDY_APP)).run()
     app.selectbox[0].select("DBMS").run()
     assert len(set(app.selectbox[1].options)) == 2
     app.selectbox[1].select_index(1).run()
@@ -216,7 +218,7 @@ def test_live_library_handoff(tmp_path, monkeypatch, fake):
     monkeypatch.setattr(repository, "DB", tmp_path / "runtime/library.sqlite3")
     repository.seed()
     selected = repository.list_notes(subject="Operating Systems")[0]
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py"))
+    app = AppTest.from_file(str(STUDY_APP))
     app.session_state["active_note_id"] = selected["id"]
     app.run()
     assert app.title[0].value == "Study View"
@@ -237,7 +239,7 @@ def test_live_library_handoff(tmp_path, monkeypatch, fake):
 
 def test_cache_banner_and_failed_repair(fake, export):
     g.get_or_generate_study_pack(note)
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py")).run()
+    app = AppTest.from_file(str(STUDY_APP)).run()
     app.button[0].click().run()
     fake.assert_called_once()
     assert any("Loaded from cache" in label.value for label in app.caption)
@@ -309,7 +311,7 @@ def test_missing_model(sdk, monkeypatch):
 
 def test_both_failed_keep_pack(sdk, export):
     sdk.side_effect = [completion(), status_error(429), status_error(503)]
-    app = AppTest.from_file(str(Path(g.__file__).parents[2] / "app.py")).run()
+    app = AppTest.from_file(str(STUDY_APP)).run()
     app.button[0].click().run()
     app.button[0].click().run()
     assert not app.exception and app.get("progress")

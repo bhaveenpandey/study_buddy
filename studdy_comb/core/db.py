@@ -1,11 +1,25 @@
-"""Study View owns only study_view_packs."""
+"""Shared PostgreSQL connection and Study View cache."""
+
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
+from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
 from core.schemas import CachedStudyContent
+
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+
+def get_connection():
+    """Open a connection without printing the configured URL."""
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is missing. Add it to studdy_comb/.env.")
+    return psycopg.connect(url, connect_timeout=10)
 
 
 class CacheError(Exception):
@@ -34,10 +48,7 @@ def connection():
 
 def lookup(digest: str):
     with connection() as db:
-        row = db.execute(
-            "SELECT content, generated_at FROM study_view_packs WHERE source_hash = %s",
-            (digest,),
-        ).fetchone()
+        row = db.execute("SELECT content, generated_at FROM study_view_packs WHERE source_hash = %s", (digest,)).fetchone()
         if row:
             return CachedStudyContent.model_validate(row[0]), row[1]
 

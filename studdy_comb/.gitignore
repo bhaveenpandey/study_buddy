@@ -1,10 +1,13 @@
 .venv/
+venv/
 __pycache__/
 *.pyc
 .env
+.env.*
 .streamlit/secrets.toml
 data/runtime/
 *.db
 *.sqlite3
 .pytest_cache/
 /data/knowledge_base.json
+.uv-cache/
