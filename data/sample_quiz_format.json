@@ -1,0 +1,30 @@
+{
+  "questions": [
+    {
+      "id": 1,
+      "type": "mcq",
+      "topic": "TCP vs UDP",
+      "question": "Which protocol guarantees in-order delivery?",
+      "options": [
+        "UDP",
+        "TCP",
+        "DNS",
+        "IP"
+      ],
+      "answer": "TCP",
+      "explanation": "TCP uses sequence numbers, acknowledgements and retransmission."
+    },
+    {
+      "id": 2,
+      "type": "true_false",
+      "topic": "Ports and DNS",
+      "question": "HTTPS uses port 443 by default.",
+      "options": [
+        "True",
+        "False"
+      ],
+      "answer": "True",
+      "explanation": "80 is HTTP and 443 is HTTPS."
+    }
+  ]
+}
