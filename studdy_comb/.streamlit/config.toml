@@ -1,0 +1,13 @@
+[theme]
+primaryColor = "#08796D"
+backgroundColor = "#FAFAF7"
+secondaryBackgroundColor = "#ECF2EF"
+textColor = "#192F31"
+[server]
+runOnSave = true
+fileWatcherType = "poll"
+maxUploadSize = 20
+address = "127.0.0.1"
+headless = true
+[browser]
+gatherUsageStats = false
