@@ -1,0 +1,16 @@
+[theme]
+base = "light"
+baseRadius = "0.85rem"
+borderColor = "#DFE4F0"
+primaryColor = "#4F46D9"
+backgroundColor = "#F5F7FC"
+secondaryBackgroundColor = "#EDF0FA"
+textColor = "#192441"
+[server]
+runOnSave = true
+fileWatcherType = "poll"
+maxUploadSize = 20
+address = "127.0.0.1"
+headless = true
+[browser]
+gatherUsageStats = false
