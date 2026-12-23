@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+
+from core.llm_client import StudyError
 import time
 import uuid
 from dataclasses import dataclass
@@ -167,7 +170,7 @@ def generate_validated_quiz(
                 index_id=retrieval.index_id,
                 run_nonce=run_nonce,
             )
-        except Exception as exc:
+        except StudyError as exc:
             err_str = str(exc).lower()
             code = (
                 "rate_limit"
@@ -187,7 +190,9 @@ def generate_validated_quiz(
         questions = _dedupe_questions_by_fingerprint(
             first_check.payload.questions,
             seen_hashes=set(recent_question_hashes or []),
-        ) or first_check.payload.questions
+        )
+        if len(questions) != count:
+            questions = first_check.payload.questions
         return QuizGenerationOutcome(
             ok=True,
             questions=questions,
@@ -215,6 +220,7 @@ def generate_validated_quiz(
     repair_user = (
         f"Expected {count} questions, type={question_type}, difficulty={difficulty}.\n"
         f"Validation errors: {first_check.errors}\n"
+        f"Use only this verified context: {retrieval.chunks}\n"
         f"Previous output: {first_check.normalized_raw_text or ''}"
     )
     try:
@@ -229,7 +235,7 @@ def generate_validated_quiz(
             repaired_once=True,
             validation_errors=first_check.errors,
         )
-    except Exception as exc:
+    except StudyError as exc:
         err_str = str(exc).lower()
         code = (
             "rate_limit"
@@ -251,7 +257,9 @@ def generate_validated_quiz(
         questions = _dedupe_questions_by_fingerprint(
             second_check.payload.questions,
             seen_hashes=set(recent_question_hashes or []),
-        ) or second_check.payload.questions
+        )
+        if len(questions) != count:
+            questions = second_check.payload.questions
         return QuizGenerationOutcome(
             ok=True,
             questions=questions,
@@ -280,17 +288,14 @@ def save_attempt_with_fallback(
         try:
             save_callback(attempt)
             return True, "Saved to shared persistence layer"
-        except Exception as exc:
-            return False, f"Shared save failed ({exc}); fell back to local runtime store."
+        except (OSError, sqlite3.Error):
+            return False, "Could not save this attempt. Check storage and retry."
 
     fallback_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = fallback_path.with_suffix(".tmp")
     existing: list[dict[str, Any]] = []
     if fallback_path.exists():
-        try:
-            existing = json.loads(fallback_path.read_text(encoding="utf-8"))
-        except Exception:
-            existing = []
+        existing = json.loads(fallback_path.read_text(encoding="utf-8"))
 
     if not any(item.get("attempt_id") == attempt.get("attempt_id") for item in existing):
         existing.append(attempt)
@@ -305,17 +310,11 @@ def load_attempts_with_fallback(
     fallback_path: Path = DEFAULT_FALLBACK_HISTORY_PATH,
 ) -> list[dict[str, Any]]:
     if load_callback is not None:
-        try:
-            return list(load_callback(user_id))
-        except Exception:
-            pass
+        return list(load_callback(user_id))
 
     if not fallback_path.exists():
         return []
-    try:
-        records = json.loads(fallback_path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    records = json.loads(fallback_path.read_text(encoding="utf-8"))
     return [r for r in records if r.get("user_id") == user_id]
 
 

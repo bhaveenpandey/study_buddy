@@ -93,6 +93,15 @@ def test_cache(fake):
     assert g.weak_overlap(note, first.model_copy(update={"summary": "bananas oranges"}))
 
 
+def test_pooler_compatible_timeout(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
+    connect = MagicMock()
+    monkeypatch.setattr(db.psycopg, "connect", connect)
+    with db.connection() as conn:
+        assert "options" not in connect.call_args.kwargs
+        assert conn.execute.call_args_list[0].args == ("SET LOCAL statement_timeout = '5s'",)
+
+
 def test_database_down(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
     monkeypatch.setattr(db.psycopg, "connect", Mock(side_effect=db.psycopg.OperationalError()))

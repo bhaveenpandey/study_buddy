@@ -32,7 +32,9 @@ def connection():
     if not url:
         raise CacheError("Set DATABASE_URL to enable PostgreSQL caching.")
     try:
-        with psycopg.connect(url, connect_timeout=4, options="-c statement_timeout=5000") as db:
+        with get_connection() as db:
+            # Poolers can reject startup options. Scope the timeout to this transaction.
+            db.execute("SET LOCAL statement_timeout = '5s'")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS study_view_packs (
                     source_hash text PRIMARY KEY,

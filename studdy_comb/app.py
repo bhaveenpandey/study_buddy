@@ -4,13 +4,17 @@ import sqlite3
 
 import streamlit as st
 
+from core import activity
 from modules.member1.login import show_login
 from modules.member1.view import show_dashboard_page, show_profile_page
+from modules import member2
 from modules.member2 import repository
+from modules.member4 import history
+from modules.member4.client import QuizClient
 from modules.member2.view import render as render_notes
 from modules.member3.retriever import KnowledgeBaseError, validated_notes
 from modules.member3.view import render as render_study
-from modules.member4.view import render_quiz_module
+from modules.member4.view import render_quiz_module, render_results
 
 
 st.set_page_config(page_title="StudyBuddy", page_icon="📚", layout="wide")
@@ -41,33 +45,58 @@ if st.session_state.student is None:
 user_id = str(st.session_state.student["id"])
 with st.sidebar:
     st.title("📚 StudyBuddy")
-    st.caption("Revision & Quiz Coach")
+    st.text(st.session_state.student["email"])
     st.divider()
-    for page in ("Dashboard", "Notes Library", "Study View", "Quiz", "Results", "Profile"):
-        if st.button(page, key=f"nav_{page}", use_container_width=True,
+    for page in ("Dashboard", "Notes Library", "Study AI", "Quiz & Practice", "Results", "Profile"):
+        if st.button(page, key=f"nav_{page}", width="stretch",
                      type="primary" if st.session_state.page == page else "secondary"):
             st.session_state.page = page
             st.rerun()
     st.divider()
-    if st.button("Logout", use_container_width=True):
-        st.session_state.student = None
-        st.session_state.page = "Dashboard"
+    if st.button("Logout", width="stretch"):
+        st.session_state.clear()
         st.rerun()
 
-if st.session_state.page == "Dashboard":
-    show_dashboard_page(notes=None, attempts=None, database_configured=True)
-elif st.session_state.page == "Profile":
-    show_profile_page()
-elif st.session_state.page == "Notes Library":
-    render_notes(user_id)
-elif st.session_state.page == "Study View":
+def render_page(page):
+    if page == "Profile":
+        show_profile_page()
+        return
+    if page == "Results":
+        render_results(user_id, history.load)
+        return
+    if page == "Notes Library":
+        render_notes(user_id)
+        return
+
     try:
         repository.seed(user_id)
-        rows = repository.list_notes(user_id)
-        render_study(validated_notes(rows) if rows else [])
-    except KnowledgeBaseError as error:
-        st.error(str(error))
-    except (sqlite3.Error, OSError, ValueError):
-        st.error("Unable to load study notes. Check the local library data.")
-elif st.session_state.page in ("Quiz", "Results"):
-    render_quiz_module(user_id=user_id)
+    except (ValueError, UnicodeError):
+        st.error("Could not initialize the notes index. Check the seed documents and runtime signing key.")
+        return
+    rows = repository.list_notes(user_id)
+    if page == "Dashboard":
+        attempts = [history.dashboard_record(item) for item in history.load(user_id)]
+        show_dashboard_page(notes=rows, attempts=attempts, database_configured=True,
+                            activity=activity.recent(user_id))
+    elif page == "Study AI":
+        render_study(validated_notes(rows) if rows else [],
+                     on_study=lambda note: activity.record(user_id, note.note_id))
+    elif page == "Quiz & Practice":
+        render_quiz_module(
+            user_id=user_id,
+            available_subjects=sorted({row["subject"] for row in rows}),
+            available_notes=rows,
+            notes_reader=member2,
+            vector_reader=member2,
+            llm_client=QuizClient(),
+            save_attempt_cb=lambda attempt: history.save(user_id, attempt),
+            load_attempts_cb=history.load,
+        )
+
+
+try:
+    render_page(st.session_state.page)
+except (KnowledgeBaseError, history.HistoryError) as error:
+    st.error(str(error))
+except (sqlite3.Error, OSError):
+    st.error("Could not access saved data. Check the data folder permissions and disk space.")

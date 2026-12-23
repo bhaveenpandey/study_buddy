@@ -1,6 +1,13 @@
 import json
 from datetime import date
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+
+from defusedxml.common import DefusedXmlException
+from lxml.etree import XMLSyntaxError
+from openpyxl.utils.exceptions import InvalidFileException
+from pypdf.errors import PyPdfError
 
 import streamlit as st
 
@@ -42,7 +49,8 @@ def add(user_id):
             st.error(str(exc))
         except (OSError, sqlite3.Error):
             st.error("Save failed. Check write access to the database and knowledge_base.json.")
-        except Exception:
+        except (BadZipFile, KeyError, ParseError, XMLSyntaxError, DefusedXmlException,
+                InvalidFileException, PyPdfError, RuntimeError):
             st.error("Could not save this document. Check the format, password protection and storage.")
         else:
             st.session_state["saved_profile"] = user_id

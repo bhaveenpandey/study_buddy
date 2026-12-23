@@ -18,21 +18,14 @@ Credentials and permanent request errors stop generation. Each request
 uses a 30-second SDK timeout with automatic SDK retries disabled.
 Both providers use the same JSON schema. LLM_PROVIDER and LLM_MODEL
 remain available to legacy callers of request_content only.
-The standalone app also checks the repository and workspace .env in that order.
+The central app loads studdy_comb/.env.
 Process variables take precedence. Generation sends the selected text to the provider.
 
 ## Integration
 
-The standalone app opens directly in Study View at http://localhost:8501/.
-The original text is used internally for generation and caching. The app initializes the
-active profile through Member 2's seed and list_notes APIs. Study View starts
-with the active library note. The library owns its SQLite store and index.
-PostgreSQL stores generated study packs. The default student profile is for
-local use. A team host can set active_note_id in session state before rendering.
-
-For a local snapshot, set KNOWLEDGE_BASE_PATH to the exported JSON file
-before launching. This overrides the live library for the default student
-in Study View only. Unset it to see live edits.
+Log in and select Study AI. The central application loads only the current
+student's notes through Member 2. The active library selection is respected.
+The JSON loader is retained for isolated tests and standalone callers only.
 
 Call modules.member3.view.render(notes) with a list of core.schemas.Note objects
 built from Member 2's authorized list_notes(user_id) and get_note(note_id).

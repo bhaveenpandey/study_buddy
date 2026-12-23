@@ -1,3 +1,4 @@
+import sqlite3
 from collections import Counter
 
 import streamlit as st
@@ -63,7 +64,7 @@ def select_note(library):
     return note
 
 
-def generate_action(note, key):
+def generate_action(note, key, on_study):
     state = st.session_state
     pack = state.get(key)
     if pack:
@@ -83,10 +84,15 @@ def generate_action(note, key):
                 state[key] = get_or_generate_study_pack(note, force_refresh=pack is not None)
         except StudyError as exc:
             state[key + ":error"] = str(exc)
-        except Exception:
+        except (TimeoutError, ConnectionError):
             state[key + ":error"] = "Study pack unavailable. Check your settings and retry."
         else:
             state.pop(key + ":error", None)
+            if on_study:
+                try:
+                    on_study(note)
+                except (sqlite3.Error, OSError):
+                    state[key].warnings.append("Could not record study activity on the dashboard.")
         st.rerun()
 
     if error := state.get(key + ":error"):
@@ -127,7 +133,7 @@ def practice(cards, key):
                       icon=":material/arrow_forward:", icon_position="right")
 
 
-def render(notes: list[Note] | None = None):
+def render(notes: list[Note] | None = None, *, on_study=None):
     st.html(STYLE)
     with st.container(key="study_intro"):
         st.badge("StudyBuddy", icon=":material/school:", color="violet")
@@ -150,7 +156,7 @@ def render(notes: list[Note] | None = None):
             st.warning(str(exc))
             return
         key = "study:" + source_hash(note)
-        pack = generate_action(note, key)
+        pack = generate_action(note, key, on_study)
     if not pack:
         return
     origin = "Loaded from cache" if pack.cache_hit else "Generated"

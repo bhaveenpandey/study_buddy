@@ -38,7 +38,7 @@ def summarize(notes, attempts):
     return {
         "total_notes": len(notes), "completed_quizzes": len(attempts),
         "average_score": sum(scores) / len(scores) if scores else None,
-        "scores": scores, "weak_topics": weak_topics,
+        "scores": scores, "weak_topics": weak_topics, "topics": dict(topic_totals),
     }
 
 

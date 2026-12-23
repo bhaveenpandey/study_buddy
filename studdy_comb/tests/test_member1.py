@@ -43,7 +43,10 @@ def test_dashboard_empty_and_inconsistent_results():
         summarize([], [bad])
 
 
-def test_login_logout_and_page_protection():
+def test_login_logout_and_page_protection(tmp_path, monkeypatch):
+    from modules.member2 import repository
+    monkeypatch.setattr(repository, "DATA", tmp_path)
+    monkeypatch.setattr(repository, "DB", tmp_path / "runtime/library.sqlite3")
     with patch("modules.member1.login.authenticate", return_value={"id": 7, "email": "student@example.com", "name": "Student"}):
         app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
         assert [button.label for button in app.button] == ["Log in"]

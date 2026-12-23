@@ -11,3 +11,4 @@ data/runtime/
 .pytest_cache/
 /data/knowledge_base.json
 .uv-cache/
+!.env.example

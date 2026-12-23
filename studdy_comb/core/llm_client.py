@@ -19,7 +19,8 @@ class TemporaryFailure(StudyError):
     """A different provider may be able to serve this request."""
 
 
-def request_content(prompt: str, *, provider=None, model=None) -> str:
+def request_content(prompt: str, *, provider=None, model=None, timeout=30,
+                    schema=GeneratedStudyContent, system_prompt=None) -> str:
     # Preserve the legacy single-provider entry point for other callers.
     if provider is None:
         provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
@@ -33,17 +34,20 @@ def request_content(prompt: str, *, provider=None, model=None) -> str:
     if not model or not model.strip():
         raise StudyError(f"Set {provider.upper()}_MODEL to a model supporting structured output.")
     name = provider.capitalize()
+    messages = [{"role": "user", "content": prompt}]
+    if system_prompt:
+        messages.insert(0, {"role": "system", "content": system_prompt})
     try:
         # The generator owns the retry budget, including the switch to Groq.
-        with OpenAI(api_key=key, base_url=PROVIDERS[provider], timeout=30, max_retries=0) as client:
+        with OpenAI(api_key=key, base_url=PROVIDERS[provider], timeout=timeout, max_retries=0) as client:
             response = client.chat.completions.create(
                 model=model.strip(),
-                messages=[{"role": "user", "content": prompt}],
+                messages=messages,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {
-                        "name": "study_pack",
-                        "schema": GeneratedStudyContent.model_json_schema(),
+                        "name": "study_pack" if schema is GeneratedStudyContent else "quiz",
+                        "schema": schema.model_json_schema(),
                     },
                 },
             )

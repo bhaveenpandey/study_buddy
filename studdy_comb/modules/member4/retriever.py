@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -104,8 +105,9 @@ def fetch_verified_quiz_context(
         try:
             notes = notes_reader.list_notes_for_user(user_id=user_id, subject=subject)
             resolved_note_ids = [str(n["id"]) for n in notes if n.get("id")] or None
-        except Exception:
-            resolved_note_ids = note_ids
+        except (sqlite3.Error, OSError):
+            return RetrievalResult(ok=False, error_code="notes_unavailable",
+                                   message="Cannot read your notes. Check the library storage.")
 
     query_text = (
         f"Subject: {subject}. Topic: {topic_filter or 'all'}. Seed: {run_nonce or 'default'}. "
@@ -123,11 +125,11 @@ def fetch_verified_quiz_context(
             subject=subject if mode == "subject" else None,
             note_ids=resolved_note_ids if mode == "subject" else None,
         )
-    except Exception as exc:
+    except (sqlite3.Error, OSError, ValueError):
         return RetrievalResult(
             ok=False,
             error_code="unverified_index",
-            message=f"Could not verify vector index: {exc}. Rebuild & verify index in Notes Library.",
+            message="Could not verify vector index. Rebuild & verify index in Notes Library.",
             signature_valid=False,
         )
 
