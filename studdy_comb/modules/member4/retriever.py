@@ -27,6 +27,8 @@ class RetrievalResult:
 
 
 class Member2VectorReader(Protocol):
+    """Read-only interface to Member 2's verified vector index."""
+
     def query_verified_vectors(
         self,
         *,
@@ -36,6 +38,12 @@ class Member2VectorReader(Protocol):
         subject: str | None = None,
         note_ids: list[str] | None = None,
     ) -> dict[str, Any]: ...
+
+
+class Member2NotesReader(Protocol):
+    """Optional read-only adapter to inspect available note titles/subjects from Member 2's DB."""
+
+    def list_notes_for_user(self, *, user_id: str, subject: str | None = None) -> list[dict[str, Any]]: ...
 
 
 class UnwiredVectorReader:
@@ -59,22 +67,52 @@ class UnwiredVectorReader:
         }
 
 
+def build_anti_repeat_hint(
+    recent_hashes: list[str] | None = None,
+    recent_stems: list[str] | None = None,
+) -> str:
+    stems = [s.strip() for s in (recent_stems or []) if s and s.strip()][-12:]
+    hashes = [h.strip() for h in (recent_hashes or []) if h and h.strip()][-20:]
+    sections: list[str] = []
+    if stems:
+        sections.append(
+            "Do NOT repeat or lightly paraphrase these previously asked questions:\n- "
+            + "\n- ".join(stems)
+        )
+    if hashes:
+        sections.append(f"Avoid duplicating prior question hashes: {', '.join(hashes)}")
+    return "\n".join(sections)
+
+
 def fetch_verified_quiz_context(
     *,
     reader: Member2VectorReader | None,
+    notes_reader: Member2NotesReader | None = None,
     user_id: str,
     mode: str,
     question_count: int,
     subject: str | None = None,
     note_ids: list[str] | None = None,
     topic_filter: str | None = None,
+    run_nonce: str = "",
 ) -> RetrievalResult:
     active_reader = reader or UnwiredVectorReader()
     top_k = max(question_count * 2, 8)
+
+    resolved_note_ids = note_ids
+    if mode == "subject" and not resolved_note_ids and notes_reader is not None:
+        try:
+            notes = notes_reader.list_notes_for_user(user_id=user_id, subject=subject)
+            resolved_note_ids = [str(n["id"]) for n in notes if n.get("id")] or None
+        except Exception:
+            resolved_note_ids = note_ids
+
     query_text = (
-        f"Subject: {subject}. Topic: {topic_filter or 'all'}. Generate revision quiz concepts."
+        f"Subject: {subject}. Topic: {topic_filter or 'all'}. Seed: {run_nonce or 'default'}. "
+        "Retrieve grounded revision chunks for quiz generation."
         if mode == "subject"
-        else f"Cross-subject revision topics: {topic_filter or 'networks, dbms, operating systems'}."
+        else f"Cross-subject revision topics: {topic_filter or 'all'}. Seed: {run_nonce or 'default'}. "
+        "Retrieve grounded chunks across notes."
     )
 
     try:
@@ -83,7 +121,7 @@ def fetch_verified_quiz_context(
             query_text=query_text,
             top_k=top_k,
             subject=subject if mode == "subject" else None,
-            note_ids=note_ids if mode == "subject" else None,
+            note_ids=resolved_note_ids if mode == "subject" else None,
         )
     except Exception as exc:
         return RetrievalResult(
@@ -115,7 +153,7 @@ def fetch_verified_quiz_context(
             continue
         chunks.append(
             VerifiedChunk(
-                chunk_id=str(item.get("chunk_id", f"chk_{len(chunks)+1}")),
+                chunk_id=str(item.get("chunk_id", f"chk_{len(chunks) + 1}")),
                 note_id=str(item.get("note_id", "unknown")),
                 subject=str(item.get("subject", subject or "General")),
                 topic=str(item.get("topic", "Uncategorized")),

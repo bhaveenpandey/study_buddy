@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -72,8 +73,18 @@ class ValidationOutcome:
     normalized_raw_text: str | None = None
 
 
+def fingerprint_question(question_text: str) -> str:
+    """Deterministic fingerprint used to avoid repeating identical questions across runs."""
+    normalized = re.sub(r"\s+", " ", question_text.strip().lower())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def raw_text_truncate(text: str, limit: int = 1800) -> str:
+    return text if len(text) <= limit else text[:limit] + "...[truncated]"
+
+
 def extract_json_object(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Safely parse a JSON object from LLM text without eval/exec."""
+    """Safely parse a JSON object from LLM output without eval/exec."""
     text = raw_text.strip()
     if not text:
         return None, "Empty LLM response"
@@ -145,10 +156,6 @@ def validate_quiz_output(raw_payload: dict[str, Any] | str, expected_count: int)
         )
 
     return ValidationOutcome(ok=True, payload=payload, errors=[], normalized_raw_text=serialized)
-
-
-def raw_text_truncate(text: str, limit: int = 1800) -> str:
-    return text if len(text) <= limit else text[:limit] + "...[truncated]"
 
 
 def simulate_malformed_output(mode: str = "bad_json") -> str:

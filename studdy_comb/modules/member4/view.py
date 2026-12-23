@@ -14,8 +14,13 @@ from modules.member4 import (
     load_attempts_with_fallback,
     save_attempt_with_fallback,
 )
-from modules.member4.retriever import Member2VectorReader
-from modules.member4.validator import QuizQuestion, simulate_malformed_output
+from modules.member4.retriever import Member2NotesReader, Member2VectorReader
+from modules.member4.validator import QuizQuestion, fingerprint_question, simulate_malformed_output
+
+
+def _seen_state_keys(user_id: str) -> tuple[str, str]:
+    safe_user = "".join(ch if ch.isalnum() else "_" for ch in user_id)
+    return f"m4_seen_hashes_{safe_user}", f"m4_seen_stems_{safe_user}"
 
 
 def _render_question_body(question: QuizQuestion, session_key: str, disabled: bool = False) -> None:
@@ -44,7 +49,11 @@ def _render_question_body(question: QuizQuestion, session_key: str, disabled: bo
         st.session_state[f"{session_key}_answers"] = draft_answers
 
 
-def _render_runner_controls(questions: list[QuizQuestion], session_key: str, on_submit: Callable[[], None]) -> None:
+def _render_runner_controls(
+    questions: list[QuizQuestion],
+    session_key: str,
+    on_submit: Callable[[], None],
+) -> None:
     idx = int(st.session_state.get(f"{session_key}_idx", 0))
     total = len(questions)
 
@@ -63,8 +72,8 @@ def _render_runner_controls(questions: list[QuizQuestion], session_key: str, on_
 
 
 def _render_attempt_result(attempt: dict[str, Any]) -> None:
-    score = attempt["score"]
-    total = attempt["total"]
+    score = int(attempt.get("score", 0))
+    total = int(attempt.get("total", 0))
     pct = attempt.get("accuracy_pct", 0.0)
 
     c1, c2, c3, c4 = st.columns(4)
@@ -96,7 +105,10 @@ def _render_attempt_result(attempt: dict[str, Any]) -> None:
         st.success("All topics are at or above 70% accuracy for this attempt.")
     else:
         for area in focus_areas:
-            st.warning(f"**{area['topic']}** ({area['accuracy']}% — {area['score']}/{area['total']}): {area['recommendation']}")
+            st.warning(
+                f"**{area['topic']}** ({area['accuracy']}% — {area['score']}/{area['total']}): "
+                f"{area['recommendation']}"
+            )
 
     st.subheader("Question-by-Question Review")
     for item in attempt.get("per_question", []):
@@ -112,12 +124,16 @@ def render_quiz_module(
     user_id: str,
     available_subjects: list[str] | None = None,
     vector_reader: Member2VectorReader | None = None,
+    notes_reader: Member2NotesReader | None = None,
     llm_client: LLMQuizClient | None = None,
     save_attempt_cb: Callable[[dict[str, Any]], None] | None = None,
     load_attempts_cb: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> None:
     st.header("Quiz Setup, Timed Runner & Results")
     subjects = available_subjects or ["Computer Networks", "DBMS", "Operating Systems"]
+    hashes_key, stems_key = _seen_state_keys(user_id)
+    st.session_state.setdefault(hashes_key, [])
+    st.session_state.setdefault(stems_key, [])
 
     tab_quiz, tab_results = st.tabs(["Quiz & Runner", "Results & History"])
 
@@ -136,22 +152,30 @@ def render_quiz_module(
             if mode == "subject":
                 selected_subject = st.selectbox("Select Subject / Note", options=subjects, key="m4_subject")
             else:
-                st.info("Random mode retrieves across all verified subjects/notes.")
+                st.info("Random mode pulls across all verified subjects/notes in the library.")
         with col_b:
-            topic_filter = st.text_input("Optional Topic Filter", placeholder="e.g., TCP vs UDP, Deadlocks", key="m4_topic")
+            topic_filter = st.text_input(
+                "Optional Topic Filter",
+                placeholder="e.g., TCP vs UDP, Normalization, Deadlocks",
+                key="m4_topic",
+            )
 
         if mode == "random":
             c1, c2, c3, c4 = st.columns(4)
             question_count = c1.slider("Questions", min_value=5, max_value=10, value=5, key="m4_rand_count")
             difficulty = c2.selectbox("Difficulty", options=["easy", "medium", "hard"], index=1, key="m4_rand_diff")
             question_type = c3.selectbox("Type", options=["mcq", "true_false"], index=0, key="m4_rand_type")
-            time_limit_sec = c4.number_input("Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_rand_timer")
+            time_limit_sec = c4.number_input(
+                "Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_rand_timer"
+            )
         else:
             c1, c2, c3, c4 = st.columns(4)
             question_count = c1.selectbox("Questions", options=[5, 6, 7, 8, 9, 10], index=0, key="m4_sub_count")
             difficulty = c2.selectbox("Difficulty", options=["easy", "medium", "hard"], index=1, key="m4_sub_diff")
             question_type = c3.selectbox("Type", options=["mcq", "true_false"], index=0, key="m4_sub_type")
-            time_limit_sec = c4.number_input("Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_sub_timer")
+            time_limit_sec = c4.number_input(
+                "Timer (sec)", min_value=30, max_value=1800, value=180, step=15, key="m4_sub_timer"
+            )
 
         with st.expander("Developer / Demo Controls"):
             sim_bad = st.checkbox("Simulate malformed LLM output (demo only)", value=False, key="m4_sim_bad")
@@ -161,12 +185,17 @@ def render_quiz_module(
                 disabled=not sim_bad,
                 key="m4_sim_mode",
             )
+            if st.button("Reset Seen-Question Anti-Repeat Memory", key="m4_reset_seen"):
+                st.session_state[hashes_key] = []
+                st.session_state[stems_key] = []
+                st.success("Cleared recent question history for fresh generation.")
 
         if st.button("Start Quiz", type="primary", key="m4_start_btn"):
             bad_payload = simulate_malformed_output(sim_mode) if sim_bad else None
             outcome = generate_validated_quiz(
                 llm_client=llm_client,
                 vector_reader=vector_reader,
+                notes_reader=notes_reader,
                 user_id=user_id,
                 mode=mode,
                 count=int(question_count),
@@ -174,6 +203,8 @@ def render_quiz_module(
                 question_type=str(question_type),
                 subject=selected_subject if mode == "subject" else None,
                 topic_filter=topic_filter.strip() or None,
+                recent_question_hashes=list(st.session_state.get(hashes_key, [])),
+                recent_question_stems=list(st.session_state.get(stems_key, [])),
                 simulated_bad_output=bad_payload,
             )
             if not outcome.ok or not outcome.questions:
@@ -181,6 +212,11 @@ def render_quiz_module(
                 if outcome.validation_errors:
                     st.caption("Validation details: " + " | ".join(outcome.validation_errors))
             else:
+                new_hashes = [fingerprint_question(q.question) for q in outcome.questions]
+                new_stems = [q.question for q in outcome.questions]
+                st.session_state[hashes_key] = (list(st.session_state.get(hashes_key, [])) + new_hashes)[-80:]
+                st.session_state[stems_key] = (list(st.session_state.get(stems_key, [])) + new_stems)[-40:]
+
                 session_id = f"quiz_{uuid.uuid4().hex[:10]}"
                 st.session_state["m4_active_quiz"] = {
                     "session_id": session_id,
@@ -189,6 +225,7 @@ def render_quiz_module(
                     "difficulty": difficulty,
                     "question_type": question_type,
                     "index_id": outcome.index_id,
+                    "run_nonce": outcome.run_nonce,
                     "questions": outcome.questions,
                     "started_at": time.monotonic(),
                     "duration_sec": int(time_limit_sec),
@@ -208,14 +245,14 @@ def render_quiz_module(
             questions: list[QuizQuestion] = active["questions"]
             elapsed = int(time.monotonic() - active["started_at"])
             remaining = max(0, int(active["duration_sec"]) - elapsed)
+            q_idx = int(st.session_state.get(f"{session_id}_idx", 0))
 
             st.divider()
-            st.subheader(f"Active Quiz ({session_id}) — Time Remaining: {remaining}s")
+            st.subheader(f"Active Quiz ({session_id}) · Seed `{active.get('run_nonce', '')}` · Time Left: {remaining}s")
             if remaining == 0:
                 timed_out_list = list(dict.fromkeys(st.session_state.get(f"{session_id}_timed_out", [])))
-                idx = int(st.session_state.get(f"{session_key}_idx", 0)) if "session_key" in locals() else int(st.session_state.get(f"{session_id}_idx", 0))
-                if idx not in timed_out_list:
-                    timed_out_list.append(idx)
+                if q_idx not in timed_out_list:
+                    timed_out_list.append(q_idx)
                 st.session_state[f"{session_id}_timed_out"] = timed_out_list
                 st.warning("Timer expired. You can still submit your recorded answers below.")
 
@@ -245,10 +282,10 @@ def render_quiz_module(
 
             use_dialog = hasattr(st, "dialog") and bool(active.get("popup_open", True))
             if use_dialog:
-                @st.dialog(f"Question {int(st.session_state.get(f'{session_id}_idx', 0)) + 1} of {len(questions)}")
+                @st.dialog(f"Question {q_idx + 1} of {len(questions)}")
                 def _question_popup() -> None:
-                    q_idx = int(st.session_state.get(f"{session_id}_idx", 0))
-                    _render_question_body(questions[q_idx], session_id, disabled=False)
+                    cur_idx = int(st.session_state.get(f"{session_id}_idx", 0))
+                    _render_question_body(questions[cur_idx], session_id, disabled=False)
                     _render_runner_controls(questions, session_id, _finalize_submission)
 
                 _question_popup()
@@ -257,7 +294,6 @@ def render_quiz_module(
                     st.session_state["m4_active_quiz"] = active
                     st.rerun()
             else:
-                q_idx = int(st.session_state.get(f"{session_id}_idx", 0))
                 with st.container(border=True):
                     _render_question_body(questions[q_idx], session_id, disabled=False)
                     _render_runner_controls(questions, session_id, _finalize_submission)
@@ -303,7 +339,9 @@ def render_quiz_module(
         ]
         st.dataframe(summary_rows, use_container_width=True, hide_index=True)
 
-        options_map = {f"{r.get('attempt_id')} ({r.get('score')}/{r.get('total')})": r for r in reversed(history)}
+        options_map = {
+            f"{r.get('attempt_id')} ({r.get('score')}/{r.get('total')})": r for r in reversed(history)
+        }
         picked_label = st.selectbox("Inspect Past Attempt", options=list(options_map.keys()), key="m4_history_pick")
         if picked_label:
             _render_attempt_result(options_map[picked_label])

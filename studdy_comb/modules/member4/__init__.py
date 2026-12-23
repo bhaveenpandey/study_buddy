@@ -3,14 +3,21 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from modules.member4.grader import aggregate_history_focus_areas, grade_quiz
-from modules.member4.retriever import Member2VectorReader, fetch_verified_quiz_context
+from modules.member4.retriever import (
+    Member2NotesReader,
+    Member2VectorReader,
+    build_anti_repeat_hint,
+    fetch_verified_quiz_context,
+)
 from modules.member4.validator import (
     QuizQuestion,
+    fingerprint_question,
     validate_quiz_output,
 )
 
@@ -28,6 +35,7 @@ class QuizGenerationOutcome:
     message: str = ""
     questions: list[QuizQuestion] | None = None
     index_id: str | None = None
+    run_nonce: str = ""
     repaired_once: bool = False
     validation_errors: list[str] | None = None
 
@@ -41,13 +49,16 @@ def build_quiz_prompts(
     difficulty: str,
     question_type: str,
     context_text: str,
+    run_nonce: str = "",
+    avoid_block: str = "",
 ) -> tuple[str, str]:
     system_prompt = (
         "You are a strict exam-quiz generator. Every question MUST be answerable strictly from the "
-        "provided verified study chunks. Return ONLY valid JSON matching "
+        "provided notes/chunks from the student's library. Generate fresh, non-repetitive questions "
+        "each run (vary angles, scenarios, and subtopics). Return ONLY valid JSON matching "
         '{"questions":[{"id":1,"type":"mcq|true_false","topic":"...","question":"...",'
         '"options":["..."],"answer":"...","explanation":"...","source_chunk_ids":["..."]}]}. '
-        "For mcq, provide exactly 4 distinct options. For true_false, use options [\"True\", \"False\"]."
+        'For mcq, provide 4 distinct options. For true_false, use options ["True", "False"].'
     )
     scope_line = (
         f"Mode: Subject-wise ({subject or 'Selected Note'}, topic filter: {topic_filter or 'all'})."
@@ -56,16 +67,34 @@ def build_quiz_prompts(
     )
     user_prompt = (
         f"{scope_line}\n"
-        f"Generate exactly {count} questions, difficulty={difficulty}, type={question_type}.\n\n"
-        f"VERIFIED NOTES CONTEXT:\n{context_text}"
+        f"Run seed: {run_nonce or 'default'}\n"
+        f"Generate {count} questions, difficulty={difficulty}, type={question_type}.\n"
+        f"{avoid_block}\n\n"
+        f"NOTES LIBRARY CONTEXT:\n{context_text}"
     )
     return system_prompt, user_prompt
+
+
+def _dedupe_questions_by_fingerprint(
+    questions: list[QuizQuestion],
+    seen_hashes: set[str] | None = None,
+) -> list[QuizQuestion]:
+    blocked = set(seen_hashes or set())
+    unique: list[QuizQuestion] = []
+    for q in questions:
+        fp = fingerprint_question(q.question)
+        if fp in blocked:
+            continue
+        blocked.add(fp)
+        unique.append(q)
+    return unique
 
 
 def generate_validated_quiz(
     *,
     llm_client: LLMQuizClient | None,
     vector_reader: Member2VectorReader | None,
+    notes_reader: Member2NotesReader | None = None,
     user_id: str,
     mode: str,
     count: int,
@@ -74,16 +103,21 @@ def generate_validated_quiz(
     subject: str | None = None,
     note_ids: list[str] | None = None,
     topic_filter: str | None = None,
+    recent_question_hashes: list[str] | None = None,
+    recent_question_stems: list[str] | None = None,
     simulated_bad_output: str | None = None,
 ) -> QuizGenerationOutcome:
+    run_nonce = uuid.uuid4().hex[:8]
     retrieval = fetch_verified_quiz_context(
         reader=vector_reader,
+        notes_reader=notes_reader,
         user_id=user_id,
         mode=mode,
         question_count=count,
         subject=subject,
         note_ids=note_ids,
         topic_filter=topic_filter,
+        run_nonce=run_nonce,
     )
     if not retrieval.ok:
         return QuizGenerationOutcome(
@@ -91,6 +125,7 @@ def generate_validated_quiz(
             error_code=retrieval.error_code or "unverified_index",
             message=retrieval.message,
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
         )
 
     if simulated_bad_output is not None:
@@ -102,9 +137,14 @@ def generate_validated_quiz(
                 error_code="schema_invalid",
                 message="LLM client is not configured yet. Check runtime secrets/env settings.",
                 index_id=retrieval.index_id,
+                run_nonce=run_nonce,
             )
         context_block = "\n\n".join(
             f"[{c.chunk_id} | {c.subject} | {c.topic}] {c.text}" for c in retrieval.chunks
+        )
+        avoid_block = build_anti_repeat_hint(
+            recent_hashes=recent_question_hashes,
+            recent_stems=recent_question_stems,
         )
         sys_prompt, usr_prompt = build_quiz_prompts(
             mode=mode,
@@ -114,6 +154,8 @@ def generate_validated_quiz(
             difficulty=difficulty,
             question_type=question_type,
             context_text=context_block,
+            run_nonce=run_nonce,
+            avoid_block=avoid_block,
         )
         try:
             raw_response = llm_client.generate_json(system_prompt=sys_prompt, user_prompt=usr_prompt)
@@ -123,23 +165,34 @@ def generate_validated_quiz(
                 error_code="timeout",
                 message="Quiz generation timed out. Please retry.",
                 index_id=retrieval.index_id,
+                run_nonce=run_nonce,
             )
         except Exception as exc:
             err_str = str(exc).lower()
-            code = "rate_limit" if ("429" in err_str or "rate" in err_str or "quota" in err_str) else "schema_invalid"
+            code = (
+                "rate_limit"
+                if ("429" in err_str or "rate" in err_str or "quota" in err_str)
+                else "schema_invalid"
+            )
             return QuizGenerationOutcome(
                 ok=False,
                 error_code=code,
                 message=f"LLM request failed ({code}): {exc}",
                 index_id=retrieval.index_id,
+                run_nonce=run_nonce,
             )
 
     first_check = validate_quiz_output(raw_response, expected_count=count)
     if first_check.ok and first_check.payload is not None:
+        questions = _dedupe_questions_by_fingerprint(
+            first_check.payload.questions,
+            seen_hashes=set(recent_question_hashes or []),
+        ) or first_check.payload.questions
         return QuizGenerationOutcome(
             ok=True,
-            questions=first_check.payload.questions,
+            questions=questions,
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
             repaired_once=False,
         )
 
@@ -150,6 +203,7 @@ def generate_validated_quiz(
             error_code="schema_invalid",
             message="Malformed quiz output and no LLM client available for one-shot repair.",
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
             validation_errors=first_check.errors,
         )
 
@@ -171,27 +225,38 @@ def generate_validated_quiz(
             error_code="timeout",
             message="One-shot repair timed out after malformed quiz output.",
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
             repaired_once=True,
             validation_errors=first_check.errors,
         )
     except Exception as exc:
         err_str = str(exc).lower()
-        code = "rate_limit" if ("429" in err_str or "rate" in err_str or "quota" in err_str) else "schema_invalid"
+        code = (
+            "rate_limit"
+            if ("429" in err_str or "rate" in err_str or "quota" in err_str)
+            else "schema_invalid"
+        )
         return QuizGenerationOutcome(
             ok=False,
             error_code=code,
             message=f"One-shot repair failed ({code}): {exc}",
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
             repaired_once=True,
             validation_errors=first_check.errors,
         )
 
     second_check = validate_quiz_output(repaired_raw, expected_count=count)
     if second_check.ok and second_check.payload is not None:
+        questions = _dedupe_questions_by_fingerprint(
+            second_check.payload.questions,
+            seen_hashes=set(recent_question_hashes or []),
+        ) or second_check.payload.questions
         return QuizGenerationOutcome(
             ok=True,
-            questions=second_check.payload.questions,
+            questions=questions,
             index_id=retrieval.index_id,
+            run_nonce=run_nonce,
             repaired_once=True,
         )
 
@@ -200,6 +265,7 @@ def generate_validated_quiz(
         error_code="schema_invalid",
         message="Quiz output failed schema validation even after one repair attempt. Adjust settings or retry.",
         index_id=retrieval.index_id,
+        run_nonce=run_nonce,
         repaired_once=True,
         validation_errors=second_check.errors or first_check.errors,
     )
