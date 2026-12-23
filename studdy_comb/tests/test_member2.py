@@ -1,4 +1,4 @@
-﻿from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from io import BytesIO
 import json
@@ -129,7 +129,7 @@ def test_rebuild_control():
     db.seed()
     with db.connect() as conn:
         conn.execute("UPDATE library_index SET signature=zeroblob(32)")
-    app = AppTest.from_file("../app.py", default_timeout=30).run()
+    app = AppTest.from_file("library_app.py", default_timeout=30).run()
     assert any("invalid" in w.value for w in app.warning)
     next(b for b in app.button if b.label == "Rebuild and verify index").click().run()
     assert not app.exception and query()["signature_valid"]

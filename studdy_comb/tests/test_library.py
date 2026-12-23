@@ -108,7 +108,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_upload_updates_both_stores(self):
         from streamlit.testing.v1 import AppTest
-        app = AppTest.from_file("../app.py", default_timeout=30).run()
+        app = AppTest.from_file("library_app.py", default_timeout=30).run()
         app.button[0].click().run()
         app.file_uploader[0].set_value(("upload.txt", b"Uploaded text", "text/plain")).run()
         next(w for w in app.text_input if w.label == "Title").set_value("Upload")
@@ -131,7 +131,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_paste(self):
         from streamlit.testing.v1 import AppTest
-        app = AppTest.from_file("../app.py", default_timeout=30).run()
+        app = AppTest.from_file("library_app.py", default_timeout=30).run()
         app.button[0].click().run()
         app.segmented_control[0].set_value("Paste text").run()
         app.text_area[0].set_value("Revision notes")
@@ -143,7 +143,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_subject_selector(self):
         from streamlit.testing.v1 import AppTest
-        app = AppTest.from_file("../app.py", default_timeout=30).run()
+        app = AppTest.from_file("library_app.py", default_timeout=30).run()
         app.selectbox[0].select("DBMS").run()
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["active_subject"], "DBMS")
@@ -152,7 +152,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_streamlit(self):
         from streamlit.testing.v1 import AppTest
-        app = AppTest.from_file("../app.py", default_timeout=30).run()
+        app = AppTest.from_file("library_app.py", default_timeout=30).run()
         self.assertFalse(app.exception)
         app.button[1].click().run()
         self.assertFalse(app.exception)
